@@ -23,6 +23,9 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { SettingsPanelHead } from './settings-panel-head';
+import { useQrProvider } from './use-qr-provider';
+import { QrProviderPanel } from './qr-provider-panel';
+import { WasenderConnectPanel } from './wasender-connect-panel';
 import {
   Accordion,
   AccordionItem,
@@ -35,16 +38,22 @@ const MASKED_TOKEN = '••••••••••••••••';
 
 type ConnectionStatus = 'connected' | 'disconnected' | 'unknown';
 type ResetReason = 'token_corrupted' | 'meta_api_error' | null;
+type ConnectionType = 'meta' | 'evolution' | 'wasender';
 
 export function WhatsAppConfig() {
   const t = useTranslations('Settings.whatsapp');
   const supabase = createClient();
-  // After multi-user, whatsapp_config is one-row-per-account, not
-  // one-row-per-user. We pull `accountId` straight off the auth
+  // After multi-user, whatsapp_config is one-row-per-(account, provider),
+  // not one-row-per-account. We pull `accountId` straight off the auth
   // context and key every read off it — so a teammate who just
   // joined an account sees the inviter's saved config without
   // having to re-enter anything.
   const { user, accountId, loading: authLoading, profileLoading } = useAuth();
+
+  // Which connection type the picker is showing. Defaults to 'meta';
+  // flipped to whichever provider actually has a saved row once the
+  // initial load resolves (see the load effect below).
+  const [connectionType, setConnectionType] = useState<ConnectionType>('meta');
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -69,6 +78,14 @@ export function WhatsAppConfig() {
   const [verifyToken, setVerifyToken] = useState('');
   const [pin, setPin] = useState('');
   const [tokenEdited, setTokenEdited] = useState(false);
+
+  // ------------------------------------------------------------
+  // Self-hosted, QR-code-pairing providers (evolution-api, WaSenderAPI).
+  // Both share the same connect/poll/disconnect state machine — see
+  // use-qr-provider.ts.
+  // ------------------------------------------------------------
+  const evoQrState = useQrProvider('evolution-config');
+  const wasenderQrState = useQrProvider('wasender-config');
 
   // True once /register has succeeded on Meta's side (timestamp set
   // in the row). When false, the saved config is metadata-only and
@@ -100,13 +117,15 @@ export function WhatsAppConfig() {
       // Load form values from Supabase (shows what's in DB).
       // Switched from `user_id` (which would only match the row's
       // original author) to `account_id` so every member of the
-      // account sees the same saved configuration. UNIQUE(account_id)
-      // on the table guarantees the .maybeSingle() return type
-      // remains accurate.
+      // account sees the same saved configuration. Filtered to the
+      // 'meta' provider — an account can now also have an 'evolution'
+      // row (see fetchEvoConfig above), and UNIQUE(account_id, provider)
+      // guarantees this stays a single row per provider.
       const { data, error } = await supabase
         .from('whatsapp_config')
         .select('*')
         .eq('account_id', acctId)
+        .eq('provider', 'meta')
         .maybeSingle();
 
       if (error) {
@@ -180,7 +199,9 @@ export function WhatsAppConfig() {
     if (loadedAccountIdRef.current === accountId) return;
     loadedAccountIdRef.current = accountId;
     fetchConfig(accountId);
-  }, [authLoading, profileLoading, user?.id, accountId, fetchConfig]);
+    evoQrState.fetchConfig();
+    wasenderQrState.fetchConfig();
+  }, [authLoading, profileLoading, user?.id, accountId, fetchConfig, evoQrState.fetchConfig, wasenderQrState.fetchConfig]);
 
   async function handleSave() {
     if (!phoneNumberId.trim()) {
@@ -371,6 +392,18 @@ export function WhatsAppConfig() {
     toast.success('Webhook URL copied to clipboard');
   }
 
+  async function handleEvoConnect(fields: { baseUrl: string; apiKey: string; instanceName: string }) {
+    if (!fields.baseUrl.trim() || !fields.apiKey.trim() || !fields.instanceName.trim()) {
+      toast.error('Server URL, API key, and instance name are all required');
+      return;
+    }
+    await evoQrState.connect({
+      base_url: fields.baseUrl.trim(),
+      api_key: fields.apiKey.trim(),
+      instance_name: fields.instanceName.trim(),
+    });
+  }
+
   if (loading) {
     return (
       <section className="animate-in fade-in-50 duration-200">
@@ -393,6 +426,65 @@ export function WhatsAppConfig() {
         title={t("title")}
         description={t("description")}
       />
+
+      {/* Provider picker */}
+      <div className="mb-6 flex flex-wrap gap-3">
+        <button
+          type="button"
+          onClick={() => setConnectionType('meta')}
+          className={`flex-1 min-w-[220px] rounded-lg border p-4 text-left transition-colors ${
+            connectionType === 'meta'
+              ? 'border-primary bg-primary/10'
+              : 'border-border bg-card hover:bg-muted'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-foreground">Official Meta Cloud API</span>
+            {connectionStatus === 'connected' && (
+              <CheckCircle2 className="size-4 text-emerald-400" />
+            )}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            WhatsApp Business Platform, requires a Meta app + phone number.
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setConnectionType('evolution')}
+          className={`flex-1 min-w-[220px] rounded-lg border p-4 text-left transition-colors ${
+            connectionType === 'evolution'
+              ? 'border-primary bg-primary/10'
+              : 'border-border bg-card hover:bg-muted'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-foreground">Self-hosted (QR code)</span>
+            {evoQrState.connected && <CheckCircle2 className="size-4 text-emerald-400" />}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Pair your own WhatsApp number via a self-hosted evolution-api server — no Meta Business verification needed.
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setConnectionType('wasender')}
+          className={`flex-1 min-w-[220px] rounded-lg border p-4 text-left transition-colors ${
+            connectionType === 'wasender'
+              ? 'border-primary bg-primary/10'
+              : 'border-border bg-card hover:bg-muted'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-medium text-foreground">WaSenderAPI (hosted)</span>
+            {wasenderQrState.connected && <CheckCircle2 className="size-4 text-emerald-400" />}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Pair via WaSenderAPI&apos;s hosted WhatsApp service — no server to run yourself, requires a WaSenderAPI subscription.
+          </p>
+        </button>
+      </div>
+
+      {connectionType === 'meta' ? (
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
       {/* Main config form */}
       <div className="space-y-6">
@@ -835,6 +927,32 @@ export function WhatsAppConfig() {
         </Card>
       </div>
     </div>
+      ) : connectionType === 'evolution' ? (
+        <QrProviderPanel
+          qrState={evoQrState}
+          title="evolution-api server"
+          description="Point this at a running evolution-api instance (self-hosted, e.g. via Docker)."
+          connectedLabel={(name) => `Instance "${name}" is paired and receiving messages.`}
+          notConnectedLabel="Connect to a self-hosted evolution-api server to pair a WhatsApp number by QR code."
+          showBaseUrl
+          baseUrlLabel="Server URL"
+          baseUrlPlaceholder="http://localhost:8080"
+          apiKeyLabel="API Key"
+          apiKeyPlaceholder="evolution-api instance/global API key"
+          instanceLabel="Instance name"
+          instancePlaceholder="e.g. my-business"
+          onConnect={handleEvoConnect}
+          howItWorks={[
+            'Run evolution-api yourself (Docker) and note its URL + API key.',
+            'Enter the server details and an instance name above, then click Connect.',
+            'Scan the QR code with WhatsApp on the phone you want to connect.',
+            'Once paired, messages flow into the same shared inbox as any other connection.',
+          ]}
+          note="Note: this v1 connection handles text messages only — media, templates, broadcasts, and reactions are not yet supported on the self-hosted provider (the Official Meta Cloud API tab supports all of these)."
+        />
+      ) : (
+        <WasenderConnectPanel qrState={wasenderQrState} />
+      )}
     </section>
   );
 }

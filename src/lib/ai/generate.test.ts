@@ -13,6 +13,13 @@ function config(overrides: Partial<AiConfig> = {}): AiConfig {
     autoReplyMaxPerConversation: 3,
     handoffAgentId: null,
     embeddingsApiKey: null,
+    sendProductCardEnabled: false,
+    sendCollectionEnabled: false,
+    imageProductMatchEnabled: false,
+    placeOrderEnabled: false,
+    complaintHandlingEnabled: false,
+    deliveryStatusLookupEnabled: false,
+    orderFields: [],
     ...overrides,
   }
 }
@@ -128,6 +135,40 @@ describe('generateReply — OpenAI', () => {
   })
 })
 
+describe('generateReply — OpenRouter (OpenAI-compatible registry dispatch)', () => {
+  it('routes to the OpenRouter base URL, not OpenAI', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({
+        choices: [{ message: { content: 'Hi from OpenRouter' } }],
+        usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const res = await generateReply({
+      config: config({ provider: 'openrouter', apiKey: 'sk-or-x' }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'Hi' }],
+    })
+
+    expect(res.text).toBe('Hi from OpenRouter')
+    const [url, opts] = fetchMock.mock.calls[0]
+    expect(url).toContain('openrouter.ai')
+    expect(url).not.toContain('api.openai.com')
+    expect(opts.headers.Authorization).toBe('Bearer sk-or-x')
+  })
+
+  it('rejects an unregistered provider value', async () => {
+    await expect(
+      generateReply({
+        config: config({ provider: 'not-a-real-provider' as never }),
+        systemPrompt: 'sys',
+        messages: [{ role: 'user', content: 'Hi' }],
+      }),
+    ).rejects.toMatchObject({ code: 'unsupported_provider' })
+  })
+})
+
 describe('generateReply — Anthropic', () => {
   it('calls the messages endpoint with the version header and parses text blocks', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
@@ -190,5 +231,220 @@ describe('generateReply — Anthropic', () => {
     const body = JSON.parse(fetchMock.mock.calls[0][1].body)
     expect(body.messages[0].role).toBe('user')
     expect(body.messages).toHaveLength(1)
+  })
+})
+
+describe('generateReply — vision content parts', () => {
+  it('OpenAI: sends image_url content as-is (data URI or http URL both pass through)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({ choices: [{ message: { content: 'I see a red shirt.' } }] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generateReply({
+      config: config({ provider: 'openai' }),
+      systemPrompt: 'sys',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'is this in stock?' },
+            { type: 'image_url', url: 'data:image/jpeg;base64,AAAA' },
+          ],
+        },
+      ],
+    })
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    const userMsg = body.messages.find((m: { role: string }) => m.role === 'user')
+    expect(userMsg.content).toEqual([
+      { type: 'text', text: 'is this in stock?' },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA' } },
+    ])
+  })
+
+  it('Anthropic: a data: URI becomes a base64 source block, not a url block', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({ content: [{ type: 'text', text: 'I see a red shirt.' }] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generateReply({
+      config: config({ provider: 'anthropic', apiKey: 'sk-ant-x' }),
+      systemPrompt: 'sys',
+      messages: [
+        { role: 'user', content: [{ type: 'image_url', url: 'data:image/png;base64,BBBB' }] },
+      ],
+    })
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    const userMsg = body.messages.find((m: { role: string }) => m.role === 'user')
+    expect(userMsg.content).toEqual([
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'BBBB' } },
+    ])
+  })
+
+  it('Anthropic: a real http(s) URL stays a url source block', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({ content: [{ type: 'text', text: 'ok' }] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generateReply({
+      config: config({ provider: 'anthropic', apiKey: 'sk-ant-x' }),
+      systemPrompt: 'sys',
+      messages: [
+        { role: 'user', content: [{ type: 'image_url', url: 'https://example.com/photo.jpg' }] },
+      ],
+    })
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    const userMsg = body.messages.find((m: { role: string }) => m.role === 'user')
+    expect(userMsg.content).toEqual([
+      { type: 'image', source: { type: 'url', url: 'https://example.com/photo.jpg' } },
+    ])
+  })
+})
+
+describe('generateReply — tool calling', () => {
+  const toolDef = {
+    name: 'get_datetime',
+    description: 'Returns the current date and time.',
+    parameters: { type: 'object', properties: {} },
+  }
+
+  it('OpenAI: sends the tools array and parses tool_calls off the response', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                { id: 'call_1', function: { name: 'get_datetime', arguments: '{}' } },
+              ],
+            },
+          },
+        ],
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const res = await generateReply({
+      config: config({ provider: 'openai' }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'What time is it?' }],
+      tools: [toolDef],
+    })
+
+    expect(res.toolCalls).toEqual([{ id: 'call_1', name: 'get_datetime', arguments: {} }])
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.tools).toEqual([
+      { type: 'function', function: { name: toolDef.name, description: toolDef.description, parameters: toolDef.parameters } },
+    ])
+  })
+
+  it('OpenAI: a subsequent tool-result turn round-trips into the wire messages', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({ choices: [{ message: { content: 'It is 3pm.' } }] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generateReply({
+      config: config({ provider: 'openai' }),
+      systemPrompt: 'sys',
+      messages: [
+        { role: 'user', content: 'What time is it?' },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: 'call_1', name: 'get_datetime', arguments: {} }],
+        },
+        { role: 'tool', toolCallId: 'call_1', content: '2026-08-01T15:00:00Z' },
+      ],
+      tools: [toolDef],
+    })
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    const toolMsg = body.messages.find((m: { role: string }) => m.role === 'tool')
+    expect(toolMsg).toEqual({ role: 'tool', tool_call_id: 'call_1', content: '2026-08-01T15:00:00Z' })
+    const assistantToolMsg = body.messages.find(
+      (m: { tool_calls?: unknown[] }) => Array.isArray(m.tool_calls),
+    )
+    expect(assistantToolMsg.tool_calls[0].function.name).toBe('get_datetime')
+  })
+
+  it('Anthropic: sends the tools array and parses tool_use blocks off the response', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({
+        content: [{ type: 'tool_use', id: 'toolu_1', name: 'get_datetime', input: {} }],
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const res = await generateReply({
+      config: config({ provider: 'anthropic', apiKey: 'sk-ant-x' }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'What time is it?' }],
+      tools: [toolDef],
+    })
+
+    expect(res.toolCalls).toEqual([{ id: 'toolu_1', name: 'get_datetime', arguments: {} }])
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.tools).toEqual([
+      { name: toolDef.name, description: toolDef.description, input_schema: toolDef.parameters },
+    ])
+  })
+
+  it('Anthropic: a tool-result turn is sent as a user message with a tool_result block', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({ content: [{ type: 'text', text: 'It is 3pm.' }] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generateReply({
+      config: config({ provider: 'anthropic', apiKey: 'sk-ant-x' }),
+      systemPrompt: 'sys',
+      messages: [
+        { role: 'user', content: 'What time is it?' },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ id: 'toolu_1', name: 'get_datetime', arguments: {} }],
+        },
+        { role: 'tool', toolCallId: 'toolu_1', content: '2026-08-01T15:00:00Z' },
+      ],
+      tools: [toolDef],
+    })
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    const toolResultMsg = body.messages.find(
+      (m: { content?: { type: string }[] }) =>
+        Array.isArray(m.content) && m.content.some((c) => c.type === 'tool_result'),
+    )
+    expect(toolResultMsg.role).toBe('user')
+    expect(toolResultMsg.content[0]).toEqual({
+      type: 'tool_result',
+      tool_use_id: 'toolu_1',
+      content: '2026-08-01T15:00:00Z',
+    })
+  })
+
+  it('plain-text callers (no tools passed) are completely unaffected', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({ choices: [{ message: { content: 'Hello!' } }] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const res = await generateReply({
+      config: config({ provider: 'openai' }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'Hi' }],
+    })
+
+    expect(res.text).toBe('Hello!')
+    expect(res.toolCalls).toBeUndefined()
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.tools).toBeUndefined()
   })
 })

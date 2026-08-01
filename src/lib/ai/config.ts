@@ -1,9 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { decrypt } from '@/lib/whatsapp/encryption'
-import type { AiConfig } from './types'
+import type { AiConfig, AiProvider } from './types'
 
 interface AiConfigRow {
-  provider: 'openai' | 'anthropic'
+  provider: AiProvider
   model: string
   api_key: string
   system_prompt: string | null
@@ -12,10 +12,18 @@ interface AiConfigRow {
   auto_reply_max_per_conversation: number
   handoff_agent_id: string | null
   embeddings_api_key: string | null
+  send_product_card_enabled: boolean
+  send_collection_enabled: boolean
+  image_product_match_enabled: boolean
+  place_order_enabled: boolean
+  complaint_handling_enabled: boolean
+  delivery_status_lookup_enabled: boolean
+  order_fields: string[]
 }
 
 const CONFIG_COLUMNS =
-  'provider, model, api_key, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key'
+  'provider, model, api_key, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key, ' +
+  'send_product_card_enabled, send_collection_enabled, image_product_match_enabled, place_order_enabled, complaint_handling_enabled, delivery_status_lookup_enabled, order_fields'
 
 /**
  * Load and decrypt the account's AI config for *use* (draft or
@@ -43,7 +51,7 @@ export async function loadAiConfig(
   if (error) throw error
   if (!data) return null
 
-  const row = data as AiConfigRow
+  const row = data as unknown as AiConfigRow
   // The Playground passes requireActive:false so an admin can test the
   // agent before flipping the master switch on.
   if (requireActive && !row.is_active) return null
@@ -79,6 +87,13 @@ export async function loadAiConfig(
     autoReplyMaxPerConversation: row.auto_reply_max_per_conversation,
     handoffAgentId: row.handoff_agent_id,
     embeddingsApiKey,
+    sendProductCardEnabled: row.send_product_card_enabled,
+    sendCollectionEnabled: row.send_collection_enabled,
+    imageProductMatchEnabled: row.image_product_match_enabled,
+    placeOrderEnabled: row.place_order_enabled,
+    complaintHandlingEnabled: row.complaint_handling_enabled,
+    deliveryStatusLookupEnabled: row.delivery_status_lookup_enabled,
+    orderFields: row.order_fields,
   }
 }
 

@@ -8,7 +8,7 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { validateAiCredentials } from '@/lib/ai/validate'
 import { embedTexts } from '@/lib/ai/embeddings'
-import { AiError, type AiProvider } from '@/lib/ai/types'
+import { AiError, isAiProvider } from '@/lib/ai/types'
 
 function bad(message: string) {
   return NextResponse.json({ error: message }, { status: 400 })
@@ -30,7 +30,8 @@ export async function GET() {
       // `api_key` is selected only to derive `has_key` — it is stripped
       // out below and never returned to the client.
       .select(
-        'provider, model, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, api_key, embeddings_api_key',
+        'provider, model, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, api_key, embeddings_api_key, ' +
+          'send_product_card_enabled, send_collection_enabled, image_product_match_enabled, place_order_enabled, complaint_handling_enabled, delivery_status_lookup_enabled, order_fields',
       )
       .eq('account_id', accountId)
       .maybeSingle()
@@ -45,8 +46,10 @@ export async function GET() {
 
     if (!data) return NextResponse.json({ configured: false })
     // The keys are selected only to derive the has_* flags; neither is
-    // returned to the client.
-    const { api_key, embeddings_api_key, ...safe } = data
+    // returned to the client. Cast through unknown: the wide comma-
+    // joined select string trips PostgREST's type inference into a
+    // GenericStringError shape (same issue as lib/ai/config.ts).
+    const { api_key, embeddings_api_key, ...safe } = data as unknown as Record<string, unknown>
     return NextResponse.json({
       configured: true,
       has_key: !!api_key,
@@ -77,10 +80,10 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => null)
     if (!body || typeof body !== 'object') return bad('Invalid request body')
 
-    const provider = body.provider as AiProvider
-    if (provider !== 'openai' && provider !== 'anthropic') {
-      return bad('provider must be "openai" or "anthropic"')
+    if (!isAiProvider(body.provider)) {
+      return bad('provider is not a supported AI provider')
     }
+    const provider = body.provider
     const model = typeof body.model === 'string' ? body.model.trim() : ''
     if (!model) return bad('model is required')
 
@@ -167,6 +170,15 @@ export async function POST(request: Request) {
           autoReplyMaxPerConversation: maxPer,
           handoffAgentId: null,
           embeddingsApiKey: null,
+          // Capability flags don't affect a plain connectivity check —
+          // this call never registers tools.
+          sendProductCardEnabled: false,
+          sendCollectionEnabled: false,
+          imageProductMatchEnabled: false,
+          placeOrderEnabled: false,
+          complaintHandlingEnabled: false,
+          deliveryStatusLookupEnabled: false,
+          orderFields: [],
         })
       } catch (err) {
         if (err instanceof AiError) {
@@ -205,6 +217,23 @@ export async function POST(request: Request) {
       is_active: isActive,
       auto_reply_enabled: autoReplyEnabled,
       auto_reply_max_per_conversation: maxPer,
+    }
+    // Capability toggles + order form fields — each only touched when the
+    // form actually sent it, so a save that doesn't visit that section
+    // (e.g. just editing the system prompt) can't silently flip one off.
+    for (const [bodyKey, column] of [
+      ['send_product_card_enabled', 'send_product_card_enabled'],
+      ['send_collection_enabled', 'send_collection_enabled'],
+      ['image_product_match_enabled', 'image_product_match_enabled'],
+      ['place_order_enabled', 'place_order_enabled'],
+      ['complaint_handling_enabled', 'complaint_handling_enabled'],
+      ['delivery_status_lookup_enabled', 'delivery_status_lookup_enabled'],
+    ] as const) {
+      if (bodyKey in body) shared[column] = body[bodyKey] === true
+    }
+    if (Array.isArray(body.order_fields)) {
+      const fields = body.order_fields.filter((f: unknown): f is string => typeof f === 'string' && f.trim().length > 0)
+      if (fields.length > 0) shared.order_fields = fields
     }
     // Only touch the handoff target when the form actually sent the field,
     // so a partial save (e.g. flipping a toggle) doesn't wipe it.

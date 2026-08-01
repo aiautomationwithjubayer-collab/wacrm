@@ -77,6 +77,13 @@ function aiConfig(overrides: Partial<AiConfig> = {}): AiConfig {
     autoReplyMaxPerConversation: 3,
     handoffAgentId: null,
     embeddingsApiKey: null,
+    sendProductCardEnabled: false,
+    sendCollectionEnabled: false,
+    imageProductMatchEnabled: false,
+    placeOrderEnabled: false,
+    complaintHandlingEnabled: false,
+    deliveryStatusLookupEnabled: false,
+    orderFields: [],
     ...overrides,
   }
 }

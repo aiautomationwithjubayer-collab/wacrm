@@ -56,6 +56,15 @@ function makeDb(script: Script): SupabaseClient {
         convLookupCalls++;
         return Promise.resolve({ data: row ? [row] : [], error: null });
       }
+      // resolveAuditUserId's whatsapp_config lookup also terminates on
+      // `.limit(1)` (not `.maybeSingle()`) since an account can now have
+      // more than one whatsapp_config row (meta + evolution providers).
+      if (table === 'whatsapp_config' && mode === 'select') {
+        return Promise.resolve({
+          data: script.config ? [script.config] : [],
+          error: null,
+        });
+      }
       return Promise.resolve({ data: [], error: null });
     },
     like: () => {

@@ -2,11 +2,13 @@ import { supabaseAdmin } from './admin-client'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
-import { generateReply } from './generate'
+import { runAgentTurn } from './agent-loop'
 import { buildSystemPrompt } from './defaults'
 import { buildHandoffSummary } from './handoff'
 import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
+import { buildToolsForAgent } from './tools/registry'
+import { fetchLatestInboundImage, appendInboundImage } from './vision'
 import { engineSendText } from '@/lib/flows/meta-send'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
@@ -79,7 +81,20 @@ export async function dispatchInboundToAiReply(
     // below (this read can race a concurrent inbound).
     if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
 
-    const messages = await buildConversationContext(db, conversationId)
+    let messages = await buildConversationContext(db, conversationId)
+
+    // Vision input: only when the account opted into image-product
+    // matching — an extra download + larger request body has a real
+    // cost, so it's gated behind the capability flag rather than always
+    // fetched. Must happen BEFORE the "nothing to reply to" check below:
+    // an image-only inbound (no caption) produces zero text messages
+    // from buildConversationContext, so skipping this would silently
+    // drop the one case it exists for.
+    if (config.imageProductMatchEnabled) {
+      const image = await fetchLatestInboundImage(db, accountId, conversationId)
+      if (image) messages = appendInboundImage(messages, image)
+    }
+
     if (messages.length === 0) return
 
     // Account-wide throttle on the shared BYO key. The per-conversation
@@ -112,10 +127,20 @@ export async function dispatchInboundToAiReply(
       knowledge,
     })
 
-    const { text, handoff, usage } = await generateReply({
+    const tools = buildToolsForAgent(config)
+    const { text, handoff, usage } = await runAgentTurn({
       config,
       systemPrompt,
       messages,
+      tools,
+      toolCtx: {
+        db,
+        accountId,
+        conversationId,
+        contactId,
+        configOwnerUserId,
+        embeddingsApiKey: config.embeddingsApiKey,
+      },
     })
 
     // Record token spend on the account's BYO key. Fire-and-forget so it

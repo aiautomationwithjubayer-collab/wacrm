@@ -27,6 +27,7 @@ import {
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
+import { OPENAI_COMPATIBLE_PROVIDERS } from '@/lib/ai/providers/registry';
 import type { AiProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
@@ -39,12 +40,21 @@ const MASKED_KEY = '••••••••••••••••';
 const HANDOFF_QUEUE = '__queue__';
 
 const PROVIDER_LABEL: Record<AiProvider, string> = {
-  openai: 'OpenAI',
+  ...Object.fromEntries(
+    Object.entries(OPENAI_COMPATIBLE_PROVIDERS).map(([k, v]) => [k, v.label]),
+  ),
   anthropic: 'Anthropic (Claude)',
-};
+} as Record<AiProvider, string>;
 
 const KEY_PLACEHOLDER: Record<AiProvider, string> = {
   openai: 'sk-...',
+  openrouter: 'sk-or-v1-...',
+  google: 'AIza...',
+  groq: 'gsk_...',
+  deepseek: 'sk-...',
+  mistral: 'API key from your Mistral console',
+  together: 'API key from your Together AI dashboard',
+  xai: 'xai-...',
   anthropic: 'sk-ant-...',
 };
 
@@ -76,6 +86,15 @@ export function AiConfig() {
   const [handoffAgentId, setHandoffAgentId] = useState('');
   const [members, setMembers] = useState<AccountMember[]>([]);
 
+  // E-commerce AI-agent tool-calling capabilities (migration 040). All
+  // default off — see tools/registry.ts's buildToolsForAgent.
+  const [sendProductCardEnabled, setSendProductCardEnabled] = useState(false);
+  const [sendCollectionEnabled, setSendCollectionEnabled] = useState(false);
+  const [imageProductMatchEnabled, setImageProductMatchEnabled] = useState(false);
+  const [placeOrderEnabled, setPlaceOrderEnabled] = useState(false);
+  const [complaintHandlingEnabled, setComplaintHandlingEnabled] = useState(false);
+  const [deliveryStatusLookupEnabled, setDeliveryStatusLookupEnabled] = useState(false);
+
   // Guard keyed on the account (not a bare boolean) so an in-place
   // account switch — ownership transfer, multi-account membership —
   // refetches instead of showing the previous account's config. Mirrors
@@ -106,6 +125,12 @@ export function AiConfig() {
         setHasStoredEmbeddingsKey(Boolean(data.has_embeddings_key));
         setEmbeddingsKey(data.has_embeddings_key ? MASKED_KEY : '');
         setEmbeddingsKeyEdited(false);
+        setSendProductCardEnabled(Boolean(data.send_product_card_enabled));
+        setSendCollectionEnabled(Boolean(data.send_collection_enabled));
+        setImageProductMatchEnabled(Boolean(data.image_product_match_enabled));
+        setPlaceOrderEnabled(Boolean(data.place_order_enabled));
+        setComplaintHandlingEnabled(Boolean(data.complaint_handling_enabled));
+        setDeliveryStatusLookupEnabled(Boolean(data.delivery_status_lookup_enabled));
       }
     } catch {
       toast.error(t('loadFailed'));
@@ -129,9 +154,7 @@ export function AiConfig() {
   const handleProviderChange = (next: AiProvider) => {
     setProvider(next);
     const isDefaultModel =
-      model === AI_PROVIDER_DEFAULT_MODEL.openai ||
-      model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
-      model.trim() === '';
+      Object.values(AI_PROVIDER_DEFAULT_MODEL).includes(model) || model.trim() === '';
     if (isDefaultModel) setModel(AI_PROVIDER_DEFAULT_MODEL[next]);
   };
 
@@ -151,6 +174,12 @@ export function AiConfig() {
     auto_reply_enabled: autoReplyEnabled,
     auto_reply_max_per_conversation: maxPerConversation,
     handoff_agent_id: handoffAgentId || null,
+    send_product_card_enabled: sendProductCardEnabled,
+    send_collection_enabled: sendCollectionEnabled,
+    image_product_match_enabled: imageProductMatchEnabled,
+    place_order_enabled: placeOrderEnabled,
+    complaint_handling_enabled: complaintHandlingEnabled,
+    delivery_status_lookup_enabled: deliveryStatusLookupEnabled,
   });
 
   const handleTest = async () => {
@@ -277,7 +306,11 @@ export function AiConfig() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="openai">{PROVIDER_LABEL.openai}</SelectItem>
+                    {Object.keys(OPENAI_COMPATIBLE_PROVIDERS).map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {PROVIDER_LABEL[key as AiProvider]}
+                      </SelectItem>
+                    ))}
                     <SelectItem value="anthropic">
                       {PROVIDER_LABEL.anthropic}
                     </SelectItem>
@@ -483,6 +516,66 @@ export function AiConfig() {
                 </SelectContent>
               </Select>
             </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">E-commerce capabilities</CardTitle>
+            <CardDescription>
+              Give the agent tools it can call mid-conversation — send products, place orders, check
+              delivery status, and more. Each one is off by default; only turn on what you&apos;ve set up
+              (a product catalog under Products, and a courier account under Settings → Courier for
+              delivery-status lookups).
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {[
+              {
+                label: 'Send products',
+                desc: 'Send specific products or a full collection when the customer asks.',
+                checked: sendProductCardEnabled,
+                onChange: setSendProductCardEnabled,
+              },
+              {
+                label: 'Send collection overview',
+                desc: 'Show one representative product per category when asked "what do you sell?"',
+                checked: sendCollectionEnabled,
+                onChange: setSendCollectionEnabled,
+              },
+              {
+                label: 'Match products from photos',
+                desc: 'When a customer sends a photo, try to match it to a catalog product.',
+                checked: imageProductMatchEnabled,
+                onChange: setImageProductMatchEnabled,
+              },
+              {
+                label: 'Place & cancel orders',
+                desc: 'Let the agent create orders once it has collected the required details.',
+                checked: placeOrderEnabled,
+                onChange: setPlaceOrderEnabled,
+              },
+              {
+                label: 'Complaints & payment flagging',
+                desc: 'Log complaints and flag payment mentions for human verification (never auto-confirms).',
+                checked: complaintHandlingEnabled,
+                onChange: setComplaintHandlingEnabled,
+              },
+              {
+                label: 'Delivery status lookup',
+                desc: 'Look up live courier status for an order (needs a connected courier account).',
+                checked: deliveryStatusLookupEnabled,
+                onChange: setDeliveryStatusLookupEnabled,
+              },
+            ].map((row) => (
+              <div key={row.label} className="flex items-center justify-between gap-4 rounded-md border border-border p-3">
+                <div>
+                  <p className="text-sm font-medium text-foreground">{row.label}</p>
+                  <p className="text-xs text-muted-foreground">{row.desc}</p>
+                </div>
+                <Switch checked={row.checked} onCheckedChange={row.onChange} disabled={disabled} />
+              </div>
+            ))}
           </CardContent>
         </Card>
 

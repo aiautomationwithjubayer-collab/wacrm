@@ -13,6 +13,13 @@ import type { AiProvider } from './types'
 export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
   openai: 'gpt-5.4-mini',
   anthropic: 'claude-haiku-4-5-20251001',
+  openrouter: 'openai/gpt-4o-mini',
+  google: 'gemini-2.0-flash',
+  groq: 'llama-3.3-70b-versatile',
+  deepseek: 'deepseek-chat',
+  mistral: 'mistral-small-latest',
+  together: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+  xai: 'grok-2-latest',
 }
 
 /**
@@ -25,6 +32,18 @@ export const HANDOFF_SENTINEL = '[[HANDOFF]]'
 /** Cap on generated reply length — keeps WhatsApp replies short and
  *  bounds token spend on the caller's own key. */
 export const MAX_OUTPUT_TOKENS = 1024
+
+/**
+ * Max tool-call round trips the agentic loop (`agent-loop.ts`) will run
+ * for one inbound message before giving up and returning whatever text
+ * it has. Deliberate deviation from the reference implementation's
+ * unbounded loop — this runs on a serverless deploy target (Vercel),
+ * where every round trip is a real provider call adding latency and
+ * cost on the account's own key; 5 rounds comfortably covers every
+ * tool chain in this codebase (at most 2-3 tool calls deep) while
+ * bounding a runaway loop.
+ */
+export const MAX_TOOL_ROUNDS = 5
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 const DEFAULT_CONTEXT_MESSAGE_LIMIT = 20

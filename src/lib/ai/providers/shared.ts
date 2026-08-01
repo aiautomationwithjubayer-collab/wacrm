@@ -1,4 +1,4 @@
-import { AiError, type AiUsage, type ChatMessage } from '../types'
+import { AiError, type AiUsage, type ChatMessage, type ToolDefinition } from '../types'
 
 // ============================================================
 // Bits shared by the OpenAI + Anthropic adapters.
@@ -10,6 +10,10 @@ export interface ProviderArgs {
   systemPrompt: string
   messages: ChatMessage[]
   timeoutMs: number
+  /** Function definitions the model may call instead of replying. Omitted
+   *  (or empty) means plain single-turn text generation — today's behavior,
+   *  unchanged. */
+  tools?: ToolDefinition[]
 }
 
 /**
@@ -91,18 +95,28 @@ export async function providerHttpError(
 }
 
 /**
- * Collapse consecutive same-role turns into one (joined with blank
- * lines). Anthropic requires strictly alternating roles; merging is
- * also harmless for OpenAI and keeps the transcript compact.
+ * Collapse consecutive same-role plain-text turns into one (joined with
+ * blank lines). Anthropic requires strictly alternating roles; merging is
+ * also harmless for OpenAI and keeps the transcript compact. Only merges
+ * when both turns are plain strings with no tool calls — a vision turn
+ * (`ContentPart[]`) or a tool-calling turn is left exactly as-is, since
+ * concatenating those would lose structure the provider needs.
  */
 export function mergeConsecutive(messages: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = []
   for (const m of messages) {
     const last = out[out.length - 1]
-    if (last && last.role === m.role) {
-      last.content = `${last.content}\n\n${m.content}`
+    const bothMergeable =
+      last &&
+      last.role === m.role &&
+      typeof last.content === 'string' &&
+      typeof m.content === 'string' &&
+      !last.toolCalls &&
+      !m.toolCalls
+    if (bothMergeable) {
+      last.content = `${last.content as string}\n\n${m.content as string}`
     } else {
-      out.push({ role: m.role, content: m.content })
+      out.push({ role: m.role, content: m.content, toolCalls: m.toolCalls, toolCallId: m.toolCallId })
     }
   }
   return out
