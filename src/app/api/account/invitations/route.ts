@@ -26,7 +26,7 @@ import {
   inviteExpiresAt,
   inviteUrl,
 } from "@/lib/auth/invitations";
-import { isAccountRole } from "@/lib/auth/roles";
+import { isAccountRole, MAX_ACCOUNT_MEMBERS } from "@/lib/auth/roles";
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -212,6 +212,45 @@ export async function POST(request: Request) {
         );
       }
       label = trimmed === "" ? null : trimmed;
+    }
+
+    // Seat limit: count current members + still-outstanding invites
+    // (a pending invite reserves a seat the way an unconfirmed order
+    // reserves stock — otherwise an admin could fire off five invites
+    // for a 2-seat account and have them race to redeem). This is the
+    // fast, UX-facing check; `redeem_invitation` re-checks atomically
+    // at accept time since two invites can still be redeemed
+    // concurrently past this read.
+    const [{ count: memberCount, error: memberCountErr }, { count: inviteCount, error: inviteCountErr }] =
+      await Promise.all([
+        ctx.supabase
+          .from("profiles")
+          .select("user_id", { count: "exact", head: true })
+          .eq("account_id", ctx.accountId),
+        ctx.supabase
+          .from("account_invitations")
+          .select("id", { count: "exact", head: true })
+          .eq("account_id", ctx.accountId)
+          .is("accepted_at", null)
+          .gt("expires_at", new Date().toISOString()),
+      ]);
+    if (memberCountErr || inviteCountErr) {
+      console.error(
+        "[POST /api/account/invitations] seat count error:",
+        memberCountErr || inviteCountErr,
+      );
+      return NextResponse.json(
+        { error: "Failed to check member limit" },
+        { status: 500 },
+      );
+    }
+    if ((memberCount ?? 0) + (inviteCount ?? 0) >= MAX_ACCOUNT_MEMBERS) {
+      return NextResponse.json(
+        {
+          error: `This account has reached its ${MAX_ACCOUNT_MEMBERS}-member limit. Remove a member or revoke a pending invite first.`,
+        },
+        { status: 400 },
+      );
     }
 
     const { token, hash } = generateInviteToken();

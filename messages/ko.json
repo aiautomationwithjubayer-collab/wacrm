@@ -1229,6 +1229,8 @@
       "away": "자리비움",
       "offline": "오프라인",
       "memberCount": "멤버 {count}명",
+      "seatCount": "{max}석 중 {used}석 사용 중",
+      "limitReachedTooltip": "이 계정은 최대 {max}명 제한에 도달했습니다. 멤버를 제거하거나 대기 중인 초대를 취소하여 자리를 확보하세요.",
       "you": "나",
       "unnamed": "이름 없음",
       "joined": "{date} 참여",

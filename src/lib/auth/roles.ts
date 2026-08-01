@@ -17,6 +17,15 @@
 
 export type AccountRole = "owner" | "admin" | "agent" | "viewer";
 
+/**
+ * Hard cap on total account membership (owner + invited members
+ * combined — i.e. `profiles` rows with this `account_id`). Enforced
+ * both here (invite-creation check, client-side gating) and
+ * atomically in `redeem_invitation()` (migration 044) so a race
+ * between two concurrent invite redemptions can't sneak past it.
+ */
+export const MAX_ACCOUNT_MEMBERS = 2;
+
 /** Ordered list of every valid role, lowest privilege first. */
 export const ACCOUNT_ROLES: readonly AccountRole[] = [
   "viewer",

@@ -66,7 +66,7 @@ import { useTranslations } from 'next-intl';
 import { RequireRole } from '@/components/auth/require-role';
 import { useAuth } from '@/hooks/use-auth';
 import { usePresence } from '@/hooks/use-presence';
-import type { AccountRole } from '@/lib/auth/roles';
+import { MAX_ACCOUNT_MEMBERS, type AccountRole } from '@/lib/auth/roles';
 import { presenceLabel, summarize } from '@/lib/presence';
 import {
   PRESENCE_DOT_CLASS,
@@ -280,6 +280,14 @@ export function MembersTab() {
     );
   }
 
+  // Seats = members + still-outstanding invites, mirroring the
+  // server-side count in POST /api/account/invitations — a pending
+  // invite reserves a seat the same way it does there, so the button
+  // disables the moment the account is "full" even before anyone
+  // redeems the last invite.
+  const seatsUsed = members.length + invitations.length;
+  const atMemberLimit = seatsUsed >= MAX_ACCOUNT_MEMBERS;
+
   return (
     <section className="animate-in fade-in-50 space-y-6 duration-200">
       <SettingsPanelHead
@@ -287,10 +295,28 @@ export function MembersTab() {
         description={t('description')}
         action={
           <RequireRole min="admin">
-            <Button onClick={() => setInviteOpen(true)}>
-              <Plus className="size-4" />
-              {t('inviteMember')}
-            </Button>
+            {atMemberLimit ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span>
+                      <Button disabled>
+                        <Plus className="size-4" />
+                        {t('inviteMember')}
+                      </Button>
+                    </span>
+                  }
+                />
+                <TooltipContent>
+                  {t('limitReachedTooltip', { max: MAX_ACCOUNT_MEMBERS })}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              <Button onClick={() => setInviteOpen(true)}>
+                <Plus className="size-4" />
+                {t('inviteMember')}
+              </Button>
+            )}
           </RequireRole>
         }
       />
@@ -316,6 +342,9 @@ export function MembersTab() {
               </span>
               <span className="text-muted-foreground/70">
                 · {t('memberCount', { count: members.length })}
+              </span>
+              <span className="text-muted-foreground/70">
+                · {t('seatCount', { used: seatsUsed, max: MAX_ACCOUNT_MEMBERS })}
               </span>
             </div>
           );

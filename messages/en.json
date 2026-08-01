@@ -1229,6 +1229,8 @@
       "away": "away",
       "offline": "offline",
       "memberCount": "{count} {count, plural, =1 {member} other {members}}",
+      "seatCount": "{used} of {max} seats used",
+      "limitReachedTooltip": "This account is at its {max}-member limit. Remove a member or revoke a pending invite to free a seat.",
       "you": "You",
       "unnamed": "Unnamed",
       "joined": "Joined {date}",
